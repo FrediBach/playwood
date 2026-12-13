@@ -49,6 +49,17 @@ describe('seated working pose', () => {
     }
   })
 
+  it('lets each finger release its own key independently of the next hand', () => {
+    const story = workFrame(11, 0)
+    const left = { ...story, activity: 'typing' as const, keyAge: [0.1, Infinity] as [number, number], keyColumns: [-0.87, 0] as [number, number] }
+    const releasing = workPose(DESK, left, 0)
+    const pressing = workPose(DESK, { ...left, keyAge: [0.1, 0], keyColumns: [-0.87, 0.21] }, 0)
+    expect(pressing.strikes[0]).toEqual(releasing.strikes[0])
+    expect(pressing.handOffsets[0]).toEqual(releasing.handOffsets[0])
+    expect(pressing.strikes[0].finger).not.toBe(pressing.strikes[1].finger)
+    expect(pressing.strikes[1].amount).toBeGreaterThan(pressing.strikes[0].amount)
+  })
+
   it('looks down at the screen while working and at the book while reading', () => {
     const typing = Array.from({ length: 200 }, (_, index) => index * 0.2).map(time => workFrame(3, time)).find(frame => frame.activity === 'typing')!
     expect(workPose(LAP_WORKSTATION, typing, 0).base.headPitch).toBeGreaterThan(0.2)

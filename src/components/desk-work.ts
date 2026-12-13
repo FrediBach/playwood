@@ -164,7 +164,8 @@ export interface WorkFrame {
   clicked: { target: 'sidebar' | 'toolbar' | 'home'; index: number } | null
   /** Seconds since each hand last struck a key, [left, right]. */
   keyAge: [number, number]
-  keyColumn: number
+  /** Last key column for each hand, including during its release. */
+  keyColumns: [number, number]
   /** Typing has paused for a moment. */
   pausing: boolean
   /** Where the person looks on the screen; v may go above the screen when thinking. */
@@ -217,7 +218,7 @@ export function workFrame(seed: number, clock: number): WorkFrame {
     let frame: WorkFrame | null = null
     const base = (): WorkFrame => ({
       activity, elapsed, duration, selection, docSeed: doc, typed, afterSpace: false, caretVisible: false, scroll, cursor,
-      cursorVisible: true, clickAge, clicked, keyAge: [Infinity, Infinity], keyColumn: 0, pausing: false, gaze: [0.6, 0.5],
+      cursorVisible: true, clickAge, clicked, keyAge: [Infinity, Infinity], keyColumns: [0, 0], pausing: false, gaze: [0.6, 0.5],
     })
 
     if (activity === 'typing') {
@@ -227,10 +228,13 @@ export function workFrame(seed: number, clock: number): WorkFrame {
       // A word continued from before the space starts a new word.
       words.push(...now.words)
       if (current) {
-        const keyAge: [number, number] = [Infinity, Infinity]
+        const keyAge: [number, number] = [Infinity, Infinity], keyColumns: [number, number] = [0, 0]
         for (let index = now.keys - 1; index >= 0; index--) {
           const hand = typing.hands[index] < 0 ? 0 : 1
-          if (keyAge[hand] === Infinity) keyAge[hand] = elapsed - typing.times[index]
+          if (keyAge[hand] === Infinity) {
+            keyAge[hand] = elapsed - typing.times[index]
+            keyColumns[hand] = typing.columns[index]
+          }
           if (keyAge[0] !== Infinity && keyAge[1] !== Infinity) break
         }
         const pausing = typing.pauses.some(([from, to]) => elapsed >= from && elapsed < to) || elapsed < typing.times[0]
@@ -240,7 +244,7 @@ export function workFrame(seed: number, clock: number): WorkFrame {
         const caret: [number, number] = [CONTENT.left + layout.column * CHAR_WIDTH, CONTENT.top + (line + 0.5) * LINE_HEIGHT]
         frame = {
           ...base(), typed: words, afterSpace: now.afterSpace, scroll: nextScroll, cursorVisible: false, keyAge,
-          keyColumn: now.keys ? typing.columns[now.keys - 1] : 0, pausing,
+          keyColumns, pausing,
           // Blink while paused; a steady caret while keys arrive.
           caretVisible: !pausing || Math.floor(elapsed * 1.9) % 2 === 0,
           // During a pause the eyes drift back over the paragraph just written.

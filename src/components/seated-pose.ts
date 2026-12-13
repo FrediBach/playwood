@@ -11,7 +11,7 @@ import { POINTER_HOME, type WorkFrame } from './desk-work'
 export const HIP: Vec3 = [0, 0.07, -0.03]
 /** Torso-frame joints, for the person's left side; the right mirrors X. */
 export const SHOULDER: Vec3 = [0.156, 0.386, 0]
-export const NECK: Vec3 = [0, 0.552, 0.014]
+export const NECK: Vec3 = [0, 0.54, 0.014]
 export const HEAD_CENTER = 0.07
 export const UPPER_ARM = 0.27
 export const FOREARM = 0.25
@@ -80,8 +80,8 @@ export function workLean(station: Workstation) {
 function keyboardHand(station: Workstation, side: 1 | -1, lift: number): HandPose {
   const spread = station.kind === 'laptop' ? 0.058 : 0.068
   return {
-    position: add(station.keyboard, [side * spread, 0.021 + lift, -0.012]),
-    direction: [-side * 0.18, -0.3, 1],
+    position: add(station.keyboard, [side * spread, 0.035 + lift, -0.039]),
+    direction: [-side * 0.18, -0.09, 1],
     pole: [side * 0.18, -1, -0.15],
   }
 }
@@ -95,8 +95,8 @@ export function pointerAt(station: Workstation, cursor: readonly [number, number
 function pointerHand(station: Workstation, cursor: readonly [number, number], dip: number): HandPose {
   const laptop = station.kind === 'laptop'
   return {
-    position: add(pointerAt(station, cursor), laptop ? [0.012, 0.016 - dip, -0.02] : [0.004, 0.03 - dip, -0.028]),
-    direction: laptop ? [0.2, -0.35, 1] : [0.05, -0.4, 1],
+    position: add(pointerAt(station, cursor), laptop ? [0.012, 0.031 - dip, -0.041] : [0.004, 0.039 - dip, -0.037]),
+    direction: laptop ? [0.2, -0.09, 1] : [0.05, -0.16, 1],
     pole: [-0.22, -1, -0.2],
   }
 }
@@ -104,7 +104,7 @@ function pointerHand(station: Workstation, cursor: readonly [number, number], di
 function restingHand(station: Workstation, side: 1 | -1): HandPose {
   const laptop = station.kind === 'laptop'
   return {
-    position: add(station.keyboard, laptop ? [side * 0.075, 0.004, -0.07] : [side * 0.13, -0.012, -0.11]),
+    position: add(station.keyboard, laptop ? [side * 0.081, 0.029, -0.068] : [side * 0.13, 0.024, -0.109]),
     direction: [-side * 0.45, -0.1, 1],
     pole: [side * 0.3, -1, -0.1],
   }
@@ -128,7 +128,7 @@ export function lookAt(lean: number, point: Vec3, share = 0.8) {
 /** The underside of the chin, in the person's frame, for a thinking hand. */
 function chinPoint(lean: number, headPitch: number): Vec3 {
   const cos = Math.cos(headPitch), sin = Math.sin(headPitch)
-  const chin: Vec3 = [0, 0.018, 0.072]
+  const chin: Vec3 = [0, 0, 0.071]
   return torsoPoint(lean, [NECK[0] + chin[0], NECK[1] + chin[1] * cos - chin[2] * sin, NECK[2] + chin[1] * sin + chin[2] * cos])
 }
 
@@ -137,49 +137,59 @@ export interface WorkPose {
   base: BodyPose
   /** Quick offsets added after smoothing: key strikes, clicks and scrolling. */
   handOffsets: [Vec3, Vec3]
+  strikes: { finger: number; amount: number }[]
+  blink: number
 }
 
 export function workPose(station: Workstation, frame: WorkFrame, time: number): WorkPose {
   const reach = workLean(station)
-  const strike = (age: number) => 0.013 * Math.exp(-age * 24)
+  const strikes = frame.keyAge.map((age, index) => ({
+    finger: Math.min(3, Math.floor(Math.abs(frame.keyColumns[index]) * 4)),
+    amount: 0.22 * Math.exp(-age * 19),
+  }))
+  // Two unequal blink intervals, staggered between workers.
+  const beat = (time + frame.docSeed % 13) % 8.3
+  const blink = Math.max(0, 1 - Math.min(Math.abs(beat - 1.7), Math.abs(beat - 6.4)) / 0.095)
+  const breath = Math.sin(time * 1.55 + frame.docSeed % 17)
   const handOffsets: [Vec3, Vec3] = [[0, 0, 0], [0, 0, 0]]
-  let lean = reach, roll = 0
+  let lean = Math.max(0.13, reach) + 0.011 * breath, roll = breath * 0.014
   let hands: [HandPose, HandPose]
   switch (frame.activity) {
     case 'typing': {
       const hover = frame.pausing ? 0.008 : 0
       hands = [keyboardHand(station, 1, hover), keyboardHand(station, -1, hover)]
-      SIDES.forEach((side, index) => {
+      SIDES.forEach((_, index) => {
         const age = frame.keyAge[index]
         // The striking hand drifts towards its key: column -1 is the person's left (+X).
-        const shift = age < 0.4 ? -frame.keyColumn * 0.022 * Math.exp(-age * 4) : 0
-        handOffsets[index] = [side === (frame.keyColumn < 0 ? 1 : -1) ? shift : 0, -strike(age), 0]
+        const shift = age < 0.4 ? -frame.keyColumns[index] * 0.012 * Math.exp(-age * 6) : 0
+        handOffsets[index] = [shift, -0.004 * Math.exp(-age * 22), 0]
       })
-      roll = frame.pausing ? 0.05 * Math.sin(time * 0.8) : 0
+      roll = frame.pausing ? 0.055 * Math.sin(time * 0.8) : roll
       break
     }
     case 'pointing':
     case 'reading': {
-      const click = frame.clickAge < 0.4 ? 0.006 * Math.exp(-frame.clickAge * 18) : 0
+      const click = frame.clickAge < 0.4 ? 0.002 * Math.exp(-frame.clickAge * 18) : 0
+      strikes[1] = { finger: 0, amount: 0.09 + 50 * click }
       hands = [restingHand(station, 1), pointerHand(station, frame.activity === 'pointing' ? frame.cursor : POINTER_HOME, click)]
       if (frame.activity === 'reading') {
         // Sit back a little and roll the wheel now and then.
-        lean = Math.max(0.04, reach - 0.04)
+        lean = Math.max(0.04, reach - 0.04) + breath * 0.013
         handOffsets[1] = [0, 0, 0.003 * Math.max(0, Math.sin(time * 9)) * (Math.sin(time * 0.9) > 0.6 ? 1 : 0)]
       }
       break
     }
     case 'thinking': {
-      lean = Math.max(0.02, reach * 0.35)
+      lean = Math.max(0.02, reach * 0.35) + breath * 0.012
       const look = lookAt(lean, screenPoint(station, frame.gaze), 0.6)
       const chin = chinPoint(lean, look.headPitch)
-      hands = [restingHand(station, 1), { position: add(chin, [-0.012, -0.03, 0.006]), direction: [0.15, 1, 0.35], pole: [-0.25, -1, 0.5] }]
-      roll = -0.09
-      return { base: { lean, ...look, headRoll: roll, hands }, handOffsets }
+      hands = [restingHand(station, 1), { position: add(chin, [-0.027, -0.048, 0.013]), direction: [0.15, 1, 0.35], pole: [-0.25, -1, 0.5] }]
+      roll = -0.09 + 0.035 * Math.sin(frame.elapsed * 1.35)
+      return { base: { lean, ...look, headRoll: roll, hands }, handOffsets, strikes, blink }
     }
   }
   const look = lookAt(lean, screenPoint(station, frame.gaze), frame.activity === 'reading' ? 0.55 : 0.75)
-  return { base: { lean, ...look, headRoll: roll, hands: hands! }, handOffsets }
+  return { base: { lean, ...look, headRoll: roll, hands: hands! }, handOffsets, strikes, blink }
 }
 
 /** Poses without a workstation: hands on the knees, or holding a book. */

@@ -22,7 +22,9 @@ export const CAT_SOFA_AFTER = 3
 const MIN_VACUUM_SPACE = 1.3
 const VACUUM_BLOCK = 0.2
 const WAKE_TIME = 1.05
-export const CAT_SETTLE_TIME = 2.9
+const CIRCLE_START = 0.52
+const CIRCLE_END = 2.88
+export const CAT_SETTLE_TIME = CIRCLE_END + 1.22
 const CROUCH_TIME = 0.95
 const LEAP_TIME = 0.55
 const LEAP_HEIGHT = 0.16
@@ -96,6 +98,13 @@ export function isCatRestClear(setting: Pick<CatSetting, 'obstacles' | 'room'>, 
 function onRug(rug: RoomRug, point: VacuumPoint) {
   if (rug.round) return Math.hypot(point.x - rug.x, point.z - rug.z) < rug.width / 2 - 0.15
   return Math.abs(point.x - rug.x) < rug.width / 2 - 0.15 && Math.abs(point.z - rug.z) < rug.depth / 2 - 0.15
+}
+
+/** Blend over the rug edge so the paws meet the parquet or the rug pile. */
+export function catFloorOffset(rug: RoomRug, point: VacuumPoint) {
+  const x = Math.abs(point.x - rug.x), z = Math.abs(point.z - rug.z)
+  const inside = rug.round ? rug.width / 2 - Math.hypot(x, z) : Math.min(rug.width / 2 - x, rug.depth / 2 - z)
+  return smooth(inside / 0.1 + 0.5) * rug.pile - 0.006
 }
 
 /** The rug's front-right corner as seen from the default room camera. */
@@ -351,10 +360,10 @@ export function stepCat(cat: CatState, setting: CatSetting, vacuum: VacuumPoint 
         startWalk(cat, setting, vacuum)
         return true
       }
-      const turning = smooth((cat.time - 0.55) / 1.15)
+      const turning = smooth((cat.time - CIRCLE_START) / (CIRCLE_END - CIRCLE_START))
       const previous = cat.heading
       cat.heading = cat.settleFrom + (cat.settleTo - cat.settleFrom) * turning
-      cat.gait += Math.abs(cat.heading - previous) * 2.2
+      cat.gait += Math.abs(cat.heading - previous) * 3.6
       if (cat.time >= CAT_SETTLE_TIME) {
         cat.heading = wrap(cat.settleTo)
         cat.phase = cat.onSofa ? 'perched' : 'sleeping'
@@ -418,6 +427,9 @@ export interface CatPose {
   crouch: number
   leap: number
   walk: number
+  /** Signed amount of sideways stepping while turning in place. */
+  turn: number
+  headLift: number
   headPitch: number
   headYaw: number
   headTilt: number
@@ -428,8 +440,8 @@ export interface CatPose {
   wiggle: number
 }
 
-export const SLEEPING_POSE: CatPose = { rise: 0, sit: 0, curl: 1, roll: 0.2, crouch: 0, leap: 0, walk: 0, headPitch: 0.6, headYaw: 0, headTilt: 0.45, eyes: 0, ears: 0.2, tailLift: 0, tailHook: 0, wiggle: 0 }
-const STANDING: CatPose = { rise: 1, sit: 0, curl: 0, roll: 0, crouch: 0, leap: 0, walk: 0, headPitch: 0.05, headYaw: 0, headTilt: 0, eyes: 1, ears: 1, tailLift: 1, tailHook: 1, wiggle: 0 }
+export const SLEEPING_POSE: CatPose = { rise: 0, sit: 0, curl: 1, roll: 0.2, crouch: 0, leap: 0, walk: 0, turn: 0, headLift: 0, headPitch: -0.025, headYaw: 0, headTilt: 0.39, eyes: 0, ears: 0.2, tailLift: 0, tailHook: 0, wiggle: 0 }
+const STANDING: CatPose = { rise: 1, sit: 0, curl: 0, roll: 0, crouch: 0, leap: 0, walk: 0, turn: 0, headLift: 1, headPitch: 0.05, headYaw: 0, headTilt: 0, eyes: 1, ears: 1, tailLift: 1, tailHook: 1, wiggle: 0 }
 
 /** Where the vacuum is relative to the cat's face, clamped to a natural neck turn. */
 export function catLookAt(cat: CatState, vacuum: VacuumPoint | null, limit = 1.15) {
@@ -454,22 +466,27 @@ export function catPose(cat: CatState, vacuum: VacuumPoint | null): CatPose {
       const notice = smooth((range - near) / (range - CAT_WAKE_DISTANCE))
       if (cat.onSofa) {
         // Safe up high: lift the head, watch the vacuum and slow-blink at it.
-        return { ...SLEEPING_POSE, curl: 1 - notice * 0.3, headPitch: 0.75 - notice * 0.8, headYaw: look * notice * 0.8,
-          headTilt: notice * 0.18, eyes: notice * 0.6 * slowBlink(t), ears: 0.2 + notice * 0.75 }
+        return { ...SLEEPING_POSE, headLift: notice, headPitch: SLEEPING_POSE.headPitch + notice * 0.33, headYaw: look * notice * 0.8,
+          headTilt: SLEEPING_POSE.headTilt - notice * 0.25, eyes: notice * 0.84 * slowBlink(t), ears: 0.2 + notice * 0.75 }
       }
-      return { ...SLEEPING_POSE, headPitch: 0.75 - notice * 0.25, headYaw: look * notice * 0.35, eyes: notice > 0.55 ? 0.22 : 0, ears: 0.2 + notice * 0.8 }
+      return { ...SLEEPING_POSE, headLift: notice * 0.23, headPitch: SLEEPING_POSE.headPitch - notice * 0.085, headYaw: look * notice * 0.35, eyes: notice > 0.55 ? 0.22 : 0, ears: 0.2 + notice * 0.8 }
     }
     case 'waking':
-      if (t < 0.35) return { ...SLEEPING_POSE, curl: 0.6, roll: 0.05, headPitch: 0.1, headYaw: look, eyes: 0.85, ears: 1, tailLift: 0.15 }
+      if (t < 0.35) return { ...SLEEPING_POSE, curl: 0.78, roll: 0.05, headLift: 1, headTilt: 0.15, headPitch: 0.1, headYaw: look, eyes: 0.85, ears: 1, tailLift: 0.15 }
       if (t < 0.75) return { ...STANDING, rise: 0.55, sit: 1, headPitch: -0.05, headYaw: look, headTilt: -0.12, tailLift: 0.25, tailHook: 0 }
-      return { ...STANDING, headYaw: look * 0.6, tailLift: 0.7 }
+      return { ...STANDING, headYaw: look * 0.6, tailLift: 0.7, crouch: 0.65, headPitch: -0.12 }
     case 'walking':
       return { ...STANDING, walk: Math.min(1, cat.speed / 0.25), headYaw: near < 1.3 ? look * 0.45 : 0, headPitch: 0.12 }
     case 'settling':
-      if (t < 0.55) return { ...STANDING, sit: 1, rise: 0.6, headYaw: look, headTilt: 0.2, tailLift: 0.35, tailHook: 0.3 }
-      if (t < 1.75) return { ...STANDING, walk: 0.55, headPitch: 0.25, tailLift: 0.8 }
+      if (cat.onSofa && t < 0.25) return { ...STANDING, crouch: 0.92, headPitch: 0.26, tailLift: 0.52 }
+      if (t < CIRCLE_START) return { ...STANDING, headYaw: look, headTilt: 0.2, tailLift: 0.86 }
+      if (t < CIRCLE_END) {
+        const turn = Math.sign(cat.settleTo - cat.settleFrom)
+        return { ...STANDING, walk: 0.72, turn, headPitch: 0.25, headYaw: turn * 0.55, tailLift: 0.8 }
+      }
+      if (t < CIRCLE_END + 0.3) return { ...STANDING, sit: 1, rise: 0.6, headPitch: 0.24, tailLift: 0.35, tailHook: 0.3 }
       // Lie down, curl, and close the eyes slowly.
-      return { ...SLEEPING_POSE, eyes: Math.max(0, 0.5 - (t - 1.75) * 0.5) }
+      return { ...SLEEPING_POSE, headLift: 1 - smooth((t - CIRCLE_END) / 0.96), eyes: 0.65 * (1 - smooth((t - CIRCLE_END) / 1.04)) }
     case 'crouching':
       return { ...STANDING, rise: 0.8, crouch: 1, headPitch: -0.3, tailLift: 0.25, tailHook: 0, wiggle: cat.time > 0.25 ? 1 : 0 }
     case 'leaping':

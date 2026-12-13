@@ -64,12 +64,12 @@ export function roomPieceFootprint({ x, z, width, depth, rotation }: Pick<RoomPi
 /** The rug is centred slightly right of and in front of the creation. */
 export const RUG_OFFSET = { x: 0.12, z: 0.16 } as const
 
-export interface RoomRug { x: number; z: number; width: number; depth: number; round: boolean }
+export interface RoomRug { x: number; z: number; width: number; depth: number; round: boolean; pile: number }
 
 /** Floor footprint of the room's rug, in meters, matching `RoomEnvironment`. */
 export function getRoomRug(bounds: THREE.Box3, style: RoomStyleInput = DEFAULT_ROOM_STYLE): RoomRug {
   const size = bounds.getSize(new THREE.Vector3())
   const rug = roomFloorStyle(style).rug
   const [width, depth] = rugSize(rug, size.x, size.z)
-  return { x: getRoomLayout(bounds).centerX + RUG_OFFSET.x, z: RUG_OFFSET.z, width, depth, round: rug.shape === 'round' }
+  return { x: getRoomLayout(bounds).centerX + RUG_OFFSET.x, z: RUG_OFFSET.z, width, depth, round: rug.shape === 'round', pile: rug.pile }
 }

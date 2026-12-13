@@ -5,10 +5,8 @@ import * as THREE from 'three'
 import type { FurnishingPlacement, SeatedPose, Workstation } from '@/lib/preview-furnishings'
 import { staticWorkTime, workFrame } from './desk-work'
 import { drawWorkScreen, workScreenKey } from './desk-screen'
-import {
-  FOREARM, HAND, HIP, LAP_LAPTOP, LAP_WORKSTATION, NECK, SHOULDER, UPPER_ARM, restingPose, shoulderPoint, solveArm, workPose,
-  type BodyPose,
-} from './seated-pose'
+import { LAP_LAPTOP } from './seated-pose'
+import { SeatedBody } from './SeatedBody'
 import { createPreviewBooks, type PreviewBook, type PreviewBookArrangement, type PreviewBookSupport } from '@/lib/preview-books'
 import type { Vec3 } from '@/lib/types'
 
@@ -491,164 +489,13 @@ function Chair({ seatHeight, variant }: { seatHeight: number } & Styled) {
   </group>
 }
 
-// Clothes keep clear of the skin tones so a sweater never reads as bare skin.
-const PEOPLE = [
-  { skin: '#bc8c6b', hair: '#443a31', sweater: '#6f7c5f', trousers: '#525e62', shoe: '#65584b' },
-  { skin: '#8d5f45', hair: '#1f1b19', sweater: '#3f5d78', trousers: '#3e4650', shoe: '#2f2a27' },
-  { skin: '#e2b99a', hair: '#9b6a3f', sweater: '#5f6b78', trousers: '#c9bfae', shoe: '#7a6248' },
-  { skin: '#5e3d2c', hair: '#151312', sweater: '#d6d9d2', trousers: '#2f3a36', shoe: '#3b302a' },
-  { skin: '#d5a684', hair: '#6d6a66', sweater: '#8a4b4f', trousers: '#4a4440', shoe: '#5a4c40' },
-] as const
-
-/** One smooth torso, hips to neckline, with sloping shoulders (radius, height). */
-const TORSO_PROFILE = [
-  [0.001, -0.012], [0.1, -0.008], [0.143, 0.018], [0.149, 0.06], [0.141, 0.13], [0.134, 0.19], [0.138, 0.25], [0.146, 0.31],
-  [0.15, 0.352], [0.147, 0.386], [0.13, 0.418], [0.1, 0.44], [0.07, 0.456], [0.046, 0.466], [0.001, 0.469],
-].map(([radius, y]) => new THREE.Vector2(radius, y))
-const TORSO_DEPTH = 0.64
-
-const shade = (color: string, amount: number) => `#${new THREE.Color(color).multiplyScalar(amount).getHexString()}`
-
-interface ArmRig { upper: THREE.Mesh | null; elbow: THREE.Mesh | null; fore: THREE.Mesh | null; hand: THREE.Mesh | null }
-const Y_AXIS = new THREE.Vector3(0, 1, 0)
-const SEGMENT = new THREE.Vector3()
-
-function setSegment(mesh: THREE.Mesh | null, from: THREE.Vector3, to: THREE.Vector3) {
-  if (!mesh) return
-  const delta = SEGMENT.subVectors(to, from), length = delta.length()
-  mesh.position.copy(from).add(to).multiplyScalar(0.5)
-  mesh.quaternion.setFromUnitVectors(Y_AXIS, delta.divideScalar(length || 1))
-  mesh.scale.set(1, length, 1)
-}
-
-function blendPose(current: BodyPose, target: BodyPose, amount: number) {
-  const mix = (a: number, b: number) => a + (b - a) * amount
-  current.lean = mix(current.lean, target.lean)
-  current.headPitch = mix(current.headPitch, target.headPitch)
-  current.headYaw = mix(current.headYaw, target.headYaw)
-  current.headRoll = mix(current.headRoll, target.headRoll)
-  current.hands.forEach((hand, index) => {
-    const goal = target.hands[index]
-    for (const key of ['position', 'direction', 'pole'] as const) hand[key] = hand[key].map((value, axis) => mix(value, goal[key][axis])) as Vec3
-  })
-}
-
-const RIG = {
-  shoulder: new THREE.Vector3(), elbow: new THREE.Vector3(), wrist: new THREE.Vector3(), palm: new THREE.Vector3(),
-  direction: new THREE.Vector3(), pole: new THREE.Vector3(), origin: new THREE.Vector3(), up: new THREE.Vector3(), matrix: new THREE.Matrix4(),
-}
-
-/** Places the torso, head and arm meshes; reuses scratch vectors because it runs every animated frame. */
-function applyBodyPose(torso: THREE.Group | null, head: THREE.Group | null, arms: readonly ArmRig[], body: BodyPose, offsets: [Vec3, Vec3]) {
-  torso?.rotation.set(body.lean, 0, 0)
-  head?.rotation.set(body.headPitch, body.headYaw, body.headRoll, 'YXZ')
-  const { shoulder, elbow, wrist, palm, direction, pole, origin, up, matrix } = RIG
-  ;([1, -1] as const).forEach((side, index) => {
-    const rig = arms[index], hand = body.hands[index]
-    shoulder.fromArray(shoulderPoint(body.lean, side))
-    direction.fromArray(hand.direction).normalize()
-    palm.fromArray(hand.position).add(origin.fromArray(offsets[index]))
-    solveArm(shoulder, palm.addScaledVector(direction, -HAND), pole.fromArray(hand.pole), elbow, wrist)
-    setSegment(rig.upper, shoulder, elbow)
-    rig.elbow?.position.copy(elbow)
-    setSegment(rig.fore, elbow, wrist)
-    if (rig.hand) {
-      rig.hand.position.copy(wrist).addScaledVector(direction, HAND)
-      // Palms face down unless the hand points up, as under the chin.
-      if (Math.abs(direction.y) > 0.8) up.set(side * 0.6, 0, -1)
-      else up.copy(Y_AXIS)
-      rig.hand.quaternion.setFromRotationMatrix(matrix.lookAt(direction, origin.set(0, 0, 0), up))
-    }
-  })
-}
-
-const clonePose = (pose: BodyPose): BodyPose => ({ ...pose, hands: pose.hands.map(hand => ({ ...hand })) as BodyPose['hands'] })
-
 function SeatedPerson({ seatHeight = 0.46, chair = false, variant = 0, pose, workSeed, workstation }: {
   seatHeight?: number; chair?: boolean; pose?: SeatedPose; workSeed?: number; workstation?: Workstation
 } & Styled) {
-  const { skin, hair, sweater, trousers, shoe } = pick(PEOPLE, variant)
   const animate = useContext(WorkAnimation)
-  const footY = -seatHeight
-  const station = workstation ?? (pose === 'laptop' ? LAP_WORKSTATION : undefined)
-  const seed = station ? workSeed : undefined
-  const torso = useRef<THREE.Group>(null), head = useRef<THREE.Group>(null)
-  const arms = useRef<[ArmRig, ArmRig]>([{ upper: null, elbow: null, fore: null, hand: null }, { upper: null, elbow: null, fore: null, hand: null }])
-  const motion = useRef<{ pose: BodyPose; last: number } | null>(null)
-
-  const target = (time: number) => station && seed !== undefined
-    ? workPose(station, workFrame(seed, time), time)
-    : { base: restingPose(pose), handOffsets: [[0, 0, 0], [0, 0, 0]] as [Vec3, Vec3] }
-
-  const apply = (body: BodyPose, offsets: [Vec3, Vec3]) => applyBodyPose(torso.current, head.current, arms.current, body, offsets)
-
-  useLayoutEffect(() => {
-    const time = animate ? workClock() : staticWorkTime(seed ?? 0)
-    const { base, handOffsets } = target(time)
-    motion.current = { pose: clonePose(base), last: 0 }
-    apply(base, handOffsets)
-  })
-
-  useFrame(() => {
-    const current = motion.current
-    if (!animate || seed === undefined || !current || document.hidden) return
-    const now = workClock()
-    const dt = current.last ? Math.min(now - current.last, 0.1) : 0
-    current.last = now
-    const { base, handOffsets } = target(now)
-    // Hands travel between keyboard, mouse and chin; key strikes stay crisp.
-    blendPose(current.pose, base, 1 - Math.exp(-7 * dt))
-    apply(current.pose, handOffsets)
-  })
-
   return <group>
     {chair && <Chair seatHeight={seatHeight} variant={variant}/>}
-    <Ellipsoid position={[0, 0.082, -0.005]} size={[0.164, 0.083, 0.128]} color={trousers}/>
-    <group ref={torso} position={HIP}>
-      <mesh scale={[1, 1, TORSO_DEPTH]} castShadow receiveShadow raycast={noRaycast}>
-        <latheGeometry args={[TORSO_PROFILE, 40]}/><meshStandardMaterial color={sweater} roughness={0.95}/>
-      </mesh>
-      {/* A ribbed hem and a crew neckline make the top read as clothing. */}
-      <mesh position={[0, 0.045, 0]} scale={[1, 1, TORSO_DEPTH]} castShadow receiveShadow raycast={noRaycast}>
-        <cylinderGeometry args={[0.1505, 0.1515, 0.032, 40, 1, true]}/><meshStandardMaterial color={shade(sweater, 0.82)} roughness={1} side={THREE.DoubleSide}/>
-      </mesh>
-      <mesh position={[0, 0.462, 0.002]} rotation={[Math.PI / 2, 0, 0]} scale={[1, 0.82, 1]} castShadow raycast={noRaycast}>
-        <torusGeometry args={[0.046, 0.0095, 10, 28]}/><meshStandardMaterial color={shade(sweater, 0.82)} roughness={1}/>
-      </mesh>
-      {[-1, 1].map(side => <Ellipsoid key={side} position={[side * (SHOULDER[0] - 0.006), SHOULDER[1] + 0.004, 0]} size={[0.043, 0.047, 0.047]} color={sweater}/>)}
-      <Stem from={[0, 0.43, 0]} to={[0, NECK[1] + 0.025, NECK[2]]} radius={0.04} endRadius={0.036} color={skin}/>
-      <group ref={head} position={NECK}>
-        <Ellipsoid position={[0, 0.068, 0.008]} size={[0.081, 0.111, 0.085]} color={skin}/>
-        <Ellipsoid position={[0, 0.103, -0.013]} size={[0.084, 0.085, 0.078]} color={hair}/>
-        <Ellipsoid position={[0, 0.165, -0.023]} size={[0.06, 0.037, 0.057]} color={hair}/>
-        <Ellipsoid position={[0, 0.057, 0.09]} size={[0.014, 0.025, 0.02]} color={skin}/>
-        {[-1, 1].map(side => <Ellipsoid key={side} position={[side * 0.077, 0.066, 0.014]} size={[0.013, 0.023, 0.015]} color={skin}/>)}
-      </group>
-    </group>
-    {[-1, 1].map(side => <group key={side}>
-      <Stem from={[side * 0.09, 0.083, 0.015]} to={[side * 0.1, 0.048, 0.29]} radius={0.075} endRadius={0.061} color={trousers}/>
-      <Ellipsoid position={[side * 0.1, 0.047, 0.295]} size={[0.063, 0.063, 0.075]} color={trousers}/>
-      <Stem from={[side * 0.1, 0.035, 0.31]} to={[side * 0.105, footY + 0.095, 0.374]} radius={0.058} endRadius={0.037} color={trousers}/>
-      <Ellipsoid position={[side * 0.105, footY + 0.043, 0.421]} size={[0.052, 0.043, 0.105]} color={shoe} roughness={0.65}/>
-      <Box position={[side * 0.105, footY + 0.012, 0.425]} size={[0.098, 0.023, 0.19]} color="#49453e" radius={0.01}/>
-    </group>)}
-    {([0, 1] as const).map(index => {
-      const rig = arms.current[index]
-      return <group key={index}>
-        <mesh ref={mesh => { rig.upper = mesh }} castShadow receiveShadow raycast={noRaycast}>
-          <cylinderGeometry args={[0.034, 0.039, 1, 14]}/><meshStandardMaterial color={sweater} roughness={0.95}/>
-        </mesh>
-        <mesh ref={mesh => { rig.elbow = mesh }} castShadow receiveShadow raycast={noRaycast}>
-          <sphereGeometry args={[0.034, 14, 10]}/><meshStandardMaterial color={sweater} roughness={0.95}/>
-        </mesh>
-        <mesh ref={mesh => { rig.fore = mesh }} castShadow receiveShadow raycast={noRaycast}>
-          <cylinderGeometry args={[0.027, 0.033, 1, 14]}/><meshStandardMaterial color={sweater} roughness={0.95}/>
-        </mesh>
-        <mesh ref={mesh => { rig.hand = mesh }} scale={[0.034, 0.021, 0.056]} castShadow receiveShadow raycast={noRaycast}>
-          <sphereGeometry args={[1, 18, 12]}/><meshStandardMaterial color={skin} roughness={0.9}/>
-        </mesh>
-      </group>
-    })}
+    <SeatedBody {...{ seatHeight, variant, pose, workSeed, workstation, animate }}/>
     {pose === 'reading' && <group position={[0, 0.27, 0.22]} rotation={[-0.9, 0, 0]}>
       <Box position={[0, 0, 0]} size={[0.15, 0.2, 0.022]} color={pick(FABRICS, variant, 1)} radius={0.002}/>
       <Box position={[0, 0, 0.0115]} size={[0.142, 0.192, 0.001]} color="#efe9dc"/>
